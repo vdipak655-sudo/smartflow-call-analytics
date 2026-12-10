@@ -289,3 +289,227 @@ if file1 is not None and file2 is not None:
             f"{outbound_missed:,}",
             f"-{outbound_miss_pct:.1f}%",
             delta_color="inverse",
+        )
+
+        st.caption("Answered Rate")
+        st.progress(outbound_ans_pct / 100 if outbound_total > 0 else 0)
+
+    # ==========================================
+    # MISSED INBOUND & FOLLOW-UP METRICS
+    # ==========================================
+    st.markdown("---")
+    st.subheader("🔁 Missed Inbound Calls — Follow-up Breakdown")
+
+    missed_inbound_df = appended_df[
+        (appended_df["Direction"] == "Inbound")
+        & (appended_df["Status"] == "Missed")
+    ]
+
+    total_missed = len(missed_inbound_df)
+
+    if total_missed > 0 and "Callback Status" in missed_inbound_df.columns:
+
+        # 1. Patient Called Back directly
+        callback_done_count = (
+            missed_inbound_df["Callback Status"] == "Callback Done"
+        ).sum()
+
+        # 2. Team Reverted AND Patient Answered
+        team_reverted_answered_mask = (
+            (
+                missed_inbound_df["Callback Status"]
+                == "No answered callback from patient"
+            )
+            & (missed_inbound_df["Call Reverted Status"] == "Callback Done")
+            & (
+                missed_inbound_df["Call Revert Answer Status"]
+                == "Call Answered"
+            )
+        )
+        team_reverted_answered_count = team_reverted_answered_mask.sum()
+
+        # 3. Team Reverted BUT Patient DID NOT Answer
+        team_reverted_not_answered_mask = (
+            (
+                missed_inbound_df["Callback Status"]
+                == "No answered callback from patient"
+            )
+            & (missed_inbound_df["Call Reverted Status"] == "Callback Done")
+            & (
+                missed_inbound_df["Call Revert Answer Status"]
+                == "Not Answered"
+            )
+        )
+        team_reverted_not_answered_count = (
+            team_reverted_not_answered_mask.sum()
+        )
+
+        # 4. Missed Call NOT Reverted Till Now
+        not_reverted_mask = (
+            (
+                missed_inbound_df["Callback Status"]
+                == "No answered callback from patient"
+            )
+            & (missed_inbound_df["Call Reverted Status"] == "Not reverted")
+            & (
+                missed_inbound_df["Call Revert Answer Status"]
+                == "Not Answered"
+            )
+        )
+        not_reverted_df = missed_inbound_df[not_reverted_mask]
+        not_reverted_count = len(not_reverted_df)
+
+        # Percentages
+        callback_done_pct = (callback_done_count / total_missed) * 100
+        team_ans_pct = (team_reverted_answered_count / total_missed) * 100
+        team_no_ans_pct = (
+            team_reverted_not_answered_count / total_missed
+        ) * 100
+        not_reverted_pct = (not_reverted_count / total_missed) * 100
+
+        # Top Metric Row
+        rc1, rc2 = st.columns(2)
+        rc1.metric("Total Missed Inbound Calls", f"{total_missed:,}")
+        rc2.metric(
+            "Patient Called Back Later (Direct)",
+            f"{callback_done_count:,}",
+            f"{callback_done_pct:.1f}%",
+        )
+
+        st.markdown("#### 🎯 Follow-up Categories")
+        f1, f2, f3 = st.columns(3)
+
+        f1.metric(
+            "Team Reverted & Answered",
+            f"{team_reverted_answered_count:,}",
+            f"{team_ans_pct:.1f}% of total missed",
+        )
+
+        f2.metric(
+            "Team Reverted (Not Answered)",
+            f"{team_reverted_not_answered_count:,}",
+            f"{team_no_ans_pct:.1f}% of total missed",
+            delta_color="inverse",
+        )
+
+        f3.metric(
+            "Pending Revert (Need Attention)",
+            f"{not_reverted_count:,}",
+            f"{not_reverted_pct:.1f}% of total missed",
+            delta_color="inverse",
+        )
+
+        # ==========================================
+        # ACTIONABLE LIST: NUMBERS TO BE REVERTED
+        # ==========================================
+        st.markdown("---")
+        st.subheader("🚨 Actionable List: Numbers Need To Be Reverted")
+
+        if not_reverted_count > 0:
+            st.error(
+                f"**{not_reverted_count:,}** missed call records have not been reverted yet!"
+            )
+
+            # Extract distinct list of client numbers to call back
+            action_columns = [
+                col
+                for col in ["Customer10Digit", "Time", "Client Number"]
+                if col in not_reverted_df.columns
+            ]
+            need_revert_list = not_reverted_df[action_columns].drop_duplicates(
+                subset=["Customer10Digit"]
+            )
+
+            a_col1, a_col2 = st.columns([3, 1])
+
+            with a_col1:
+                st.caption(
+                    f"Showing **{len(need_revert_list):,}** unique phone numbers needing immediate callback:"
+                )
+                st.dataframe(
+                    make_arrow_safe(need_revert_list),
+                    use_container_width=True,
+                    height=300,
+                )
+
+            with a_col2:
+                st.write("### ")
+                st.download_button(
+                    label="📥 Export Numbers To Call",
+                    data=need_revert_list.to_csv(index=False).encode("utf-8"),
+                    file_name="Pending_Numbers_To_Revert.csv",
+                    mime="text/csv",
+                )
+        else:
+            st.success(
+                "🎉 All missed inbound calls have been reverted or handled!"
+            )
+
+        # ==========================================
+        # REVERT ATTEMPTS SUMMARY TABLE (PIVOT EQUIVALENT)
+        # ==========================================
+        st.markdown("---")
+        st.subheader("📞 Revert Attempts Summary per Customer")
+
+        revert_attempts_mask = (
+            (missed_inbound_df["Callback Status"] == "No answered callback from patient") &
+            (missed_inbound_df["Call Reverted Status"] == "Callback Done") &
+            (missed_inbound_df["Call Revert Answer Status"] == "Not Answered")
+        )
+
+        revert_summary_df = missed_inbound_df[revert_attempts_mask]
+
+        if not revert_summary_df.empty:
+            summary_table = (
+                revert_summary_df.groupby("Customer10Digit")["Call Reverted Count"]
+                .max()
+                .reset_index()
+                .rename(columns={
+                    "Customer10Digit": "Row Labels",
+                    "Call Reverted Count": "Max of NumOfReverted"
+                })
+            )
+
+            summary_table["Max of NumOfReverted"] = (
+                summary_table["Max of NumOfReverted"].fillna(0).astype(int)
+            )
+
+            c1, c2 = st.columns([2, 1])
+            with c1:
+                st.dataframe(
+                    make_arrow_safe(summary_table),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+            with c2:
+                st.download_button(
+                    label="📥 Export Revert Summary CSV",
+                    data=summary_table.to_csv(index=False).encode("utf-8"),
+                    file_name="Revert_Attempts_Summary.csv",
+                    mime="text/csv",
+                )
+        else:
+            st.info("No missed call records match these revert filters.")
+
+    else:
+        st.info("No missed inbound call records found in this dataset.")
+
+    # ==========================================
+    # DATA PREVIEW & DOWNLOAD
+    # ==========================================
+    st.markdown("---")
+    st.subheader("📋 Complete Appended Dataset View")
+    st.dataframe(
+        make_arrow_safe(appended_df), use_container_width=True, height=500
+    )
+
+    st.download_button(
+        label="📥 Download Appended CSV with DAX Columns",
+        data=appended_df.to_csv(index=False).encode("utf-8"),
+        file_name="Appended_Call_Data.csv",
+        mime="text/csv",
+    )
+
+else:
+    st.info("Please upload both Inbound and Outbound CSV files to view the dashboard.")
